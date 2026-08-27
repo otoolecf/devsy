@@ -309,13 +309,18 @@ func (r *runner) resolveNewContainer(
 
 	r.injectDaemonEntrypoint(p, mergedConfig)
 
-	r.attemptPreStartDelivery(ctx, mergedConfig, p, buildInfo)
+	runOptions, err := r.buildRunOptions(mergedConfig, p.substitutionContext, buildInfo)
+	if err != nil {
+		return nil, err
+	}
+
+	r.attemptPreStartDelivery(ctx, runOptions)
 
 	if seedErr := r.seedWorkspaceVolume(ctx, p); seedErr != nil {
 		return nil, fmt.Errorf("seed workspace volume: %w", seedErr)
 	}
 
-	err = r.runContainer(ctx, p, mergedConfig, buildInfo)
+	err = r.runContainer(ctx, p, mergedConfig, runOptions)
 	if err != nil {
 		return nil, fmt.Errorf("runner run container: %w", err)
 	}
@@ -336,18 +341,12 @@ func (r *runner) resolveNewContainer(
 	}, nil
 }
 
-// attemptPreStartDelivery builds run options and attempts pre-start agent
-// delivery. Failures are non-fatal: the caller falls back to post-start.
+// attemptPreStartDelivery lets pre-start agent delivery augment the final
+// container options. Failures are non-fatal: the caller falls back to post-start.
 func (r *runner) attemptPreStartDelivery(
 	ctx context.Context,
-	mergedConfig *config.MergedDevContainerConfig,
-	p *resolveParams,
-	buildInfo *config.BuildInfo,
+	runOptions *driver.RunOptions,
 ) {
-	runOptions, err := r.buildRunOptionsForDelivery(mergedConfig, p.substitutionContext, buildInfo)
-	if err != nil {
-		return
-	}
 	if preStartErr := r.deliverPreStart(ctx, runOptions); preStartErr != nil {
 		log.Debugf("pre-start delivery skipped or failed, will use post-start: %v", preStartErr)
 	}
@@ -566,15 +565,23 @@ func workspaceMountDestination(containerDetails *config.ContainerDetails) string
 	return ""
 }
 
-func (r *runner) buildRunOptionsForDelivery(
+func (r *runner) buildRunOptions(
 	mergedConfig *config.MergedDevContainerConfig,
 	substitutionContext *config.SubstitutionContext,
 	buildInfo *config.BuildInfo,
 ) (*driver.RunOptions, error) {
 	if buildInfo.Dockerless != nil {
-		return r.getDockerlessRunOptions(mergedConfig, substitutionContext, buildInfo)
+		runOptions, err := r.getDockerlessRunOptions(mergedConfig, substitutionContext, buildInfo)
+		if err != nil {
+			return nil, fmt.Errorf("build dockerless run options: %w", err)
+		}
+		return runOptions, nil
 	}
-	return r.getRunOptions(mergedConfig, substitutionContext, buildInfo)
+	runOptions, err := r.getRunOptions(mergedConfig, substitutionContext, buildInfo)
+	if err != nil {
+		return nil, fmt.Errorf("build run options: %w", err)
+	}
+	return runOptions, nil
 }
 
 func (r *runner) deliverPreStart(ctx context.Context, runOptions *driver.RunOptions) error {
@@ -637,25 +644,8 @@ func (r *runner) runContainer(
 	ctx context.Context,
 	p *resolveParams,
 	mergedConfig *config.MergedDevContainerConfig,
-	buildInfo *config.BuildInfo,
+	runOptions *driver.RunOptions,
 ) error {
-	var err error
-
-	// build run options for dockerless mode
-	var runOptions *driver.RunOptions
-	if buildInfo.Dockerless != nil {
-		runOptions, err = r.getDockerlessRunOptions(mergedConfig, p.substitutionContext, buildInfo)
-		if err != nil {
-			return fmt.Errorf("build dockerless run options: %w", err)
-		}
-	} else {
-		// build run options
-		runOptions, err = r.getRunOptions(mergedConfig, p.substitutionContext, buildInfo)
-		if err != nil {
-			return fmt.Errorf("build run options: %w", err)
-		}
-	}
-
 	runOptions.Env = r.addExtraEnvVars(runOptions.Env)
 
 	// Image drivers (Docker, Apple) build and run a local OCI image.
