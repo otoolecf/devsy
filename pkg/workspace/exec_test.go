@@ -118,17 +118,15 @@ func TestRemoteRuntimeExecPreservesBoundaryOptions(t *testing.T) {
 	)
 }
 
-func TestMachineProviderSelectsRemoteRuntime(t *testing.T) {
+func TestRemoteAgentProviderSelectsRemoteRuntime(t *testing.T) {
 	t.Setenv(config.EnvHome, t.TempDir())
 	config.ResetPathManager()
 	t.Cleanup(config.ResetPathManager)
 	providerConfig := &provider.ProviderConfig{
-		Name:   "machine-provider",
+		Name:   "remote-agent-provider",
 		Source: provider.ProviderSource{File: "/tmp/provider.yaml"},
 		Exec: provider.ProviderCommands{
 			Command: []string{"${COMMAND}"},
-			Create:  []string{"create-machine"},
-			Delete:  []string{"delete-machine"},
 		},
 	}
 	require.NoError(t, provider.SaveProviderConfig(config.DefaultContext, providerConfig))
@@ -136,17 +134,21 @@ func TestMachineProviderSelectsRemoteRuntime(t *testing.T) {
 		ID:      "remote-workspace",
 		Context: config.DefaultContext,
 		Provider: provider.WorkspaceProviderConfig{
-			Name: "machine-provider",
+			Name: "remote-agent-provider",
 		},
-		Machine: provider.WorkspaceMachineConfig{ID: "machine-1"},
 	}
-	machineConfig := &provider.Machine{ID: "machine-1", Context: config.DefaultContext}
+	devsyConfig := &config.Config{
+		DefaultContext: config.DefaultContext,
+		Contexts: map[string]*config.ContextConfig{
+			config.DefaultContext: {},
+		},
+	}
 	workspaceClient, err := clientimplementation.NewWorkspaceClient(
-		&config.Config{}, providerConfig, workspaceConfig, machineConfig,
+		devsyConfig, providerConfig, workspaceConfig, nil,
 	)
 	require.NoError(t, err)
 
-	runtime, err := NewContainerRuntimeForClient(&config.Config{}, workspaceClient, "")
+	runtime, err := NewContainerRuntimeForClient(devsyConfig, workspaceClient, "")
 	require.NoError(t, err)
 	require.IsType(t, &RemoteRuntime{}, runtime)
 }
