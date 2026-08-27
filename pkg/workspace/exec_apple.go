@@ -6,6 +6,8 @@ import (
 	"io"
 
 	"github.com/devsy-org/devsy/pkg/apple"
+	"github.com/devsy-org/devsy/pkg/client"
+	"github.com/devsy-org/devsy/pkg/config"
 	devcconfig "github.com/devsy-org/devsy/pkg/devcontainer/config"
 	"github.com/devsy-org/devsy/pkg/log"
 	provider2 "github.com/devsy-org/devsy/pkg/provider"
@@ -28,6 +30,31 @@ func NewContainerRuntime(
 		return NewAppleRuntime(workspace, override), nil
 	}
 	return NewDockerRuntime(workspace, override), nil
+}
+
+// NewContainerRuntimeForClient selects the execution boundary as well as the
+// container driver. Machine providers execute through their remote agent.
+func NewContainerRuntimeForClient(
+	devsyConfig *config.Config,
+	workspaceClient client.BaseWorkspaceClient,
+	override string,
+) (ContainerRuntime, error) {
+	workspace := workspaceClient.WorkspaceConfig()
+	if workspace == nil || workspace.Context == "" {
+		return NewContainerRuntime(workspace, override)
+	}
+	providerConfig, err := provider2.LoadProviderConfig(workspace.Context, workspace.Provider.Name)
+	if err != nil {
+		return nil, fmt.Errorf("load provider config for runtime selection: %w", err)
+	}
+	if providerConfig.IsMachineProvider() {
+		remoteClient, ok := workspaceClient.(client.WorkspaceClient)
+		if !ok {
+			return nil, fmt.Errorf("machine provider workspace does not support remote execution")
+		}
+		return NewRemoteRuntime(devsyConfig, remoteClient), nil
+	}
+	return NewContainerRuntime(workspace, override)
 }
 
 func isAppleDriver(workspace *provider2.Workspace) (bool, error) {

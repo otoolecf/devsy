@@ -26,13 +26,14 @@ func TestExecWithRunner(t *testing.T) {
 		Workdir: "/work",
 		Env:     map[string]string{"WSVAR": "wsval"},
 		Argv:    []string{"echo", "hi"},
+		TTY:     true,
 	}
 	code, err := execWithRunner(context.Background(), req, run)
 	if err != nil || code != 0 {
 		t.Fatalf("execWithRunner = (%d, %v), want (0, nil)", code, err)
 	}
 	joined := strings.Join(gotArgs, " ")
-	for _, want := range []string{"exec -i", "-e WSVAR=wsval", "--workdir /work", "--user vscode", "cid", "echo hi"} {
+	for _, want := range []string{"exec -i -t", "-e WSVAR=wsval", "--workdir /work", "--user vscode", "cid", "echo hi"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("args missing %q: %s", want, joined)
 		}

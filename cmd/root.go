@@ -230,6 +230,16 @@ func exitCodeForError(err error, machineMode bool) int {
 }
 
 func passthroughExitCode(err error, machineMode bool) (int, bool) {
+	type exitCoder interface {
+		error
+		ExitCode() int
+	}
+	if exitErr, ok := errors.AsType[exitCoder](err); ok {
+		if machineMode {
+			log.Errorf("Command failed with exit code %d", exitErr.ExitCode())
+		}
+		return exitErr.ExitCode(), true
+	}
 	if sshExitErr, ok := errors.AsType[*ssh.ExitError](err); ok {
 		if machineMode {
 			log.Errorf("SSH command failed with exit code %d", sshExitErr.ExitStatus())

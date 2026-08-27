@@ -47,11 +47,30 @@ func (c *ContainerTunnel) Run(
 	cfg *config.Config,
 	envVars map[string]string,
 ) error {
+	return c.RunWithOptions(ctx, handler, ContainerTunnelRunOptions{
+		Config:  cfg,
+		EnvVars: envVars,
+	})
+}
+
+// ContainerTunnelRunOptions configures the host-to-container tunnel.
+type ContainerTunnelRunOptions struct {
+	Config  *config.Config
+	EnvVars map[string]string
+	User    string
+}
+
+// RunWithOptions is Run with optional settings for the inner container SSH server.
+func (c *ContainerTunnel) RunWithOptions(
+	ctx context.Context,
+	handler Handler,
+	opts ContainerTunnelRunOptions,
+) error {
 	if handler == nil {
 		return nil
 	}
 
-	timeout := config.ParseTimeOption(cfg, config.ContextOptionAgentInjectTimeout)
+	timeout := config.ParseTimeOption(opts.Config, config.ContextOptionAgentInjectTimeout)
 
 	pb, err := NewPipeBridge()
 	if err != nil {
@@ -76,7 +95,9 @@ func (c *ContainerTunnel) Run(
 				go c.updateConfig(ctx, sshClient)
 			}
 
-			if err := c.runInContainer(ctx, sshClient, handler, envVars); err != nil {
+			if err := c.runInContainer(
+				ctx, sshClient, handler, opts.EnvVars, opts.User,
+			); err != nil {
 				return fmt.Errorf("run in container: %w", err)
 			}
 			return nil
@@ -175,6 +196,7 @@ func (c *ContainerTunnel) runInContainer(
 	sshClient *ssh.Client,
 	handler Handler,
 	envVars map[string]string,
+	user string,
 ) error {
 	workspaceInfo, _, err := c.client.AgentInfo(provider.CLIOptions{})
 	if err != nil {
@@ -199,6 +221,7 @@ func (c *ContainerTunnel) runInContainer(
 			stdinReader:   pb.StdinReader,
 			stdoutWriter:  pb.StdoutWriter,
 			envVars:       envVars,
+			user:          user,
 		})
 	}()
 
@@ -225,6 +248,7 @@ type containerTunnelOpts struct {
 	stdinReader   *os.File
 	stdoutWriter  *os.File
 	envVars       map[string]string
+	user          string
 }
 
 // runContainerTunnel runs the container tunnel SSH command. It closes
@@ -245,6 +269,9 @@ func (c *ContainerTunnel) runContainerTunnel(ctx context.Context, opts container
 		c.client.AgentPath(),
 		opts.workspaceInfo,
 	)
+	if opts.user != "" {
+		command += fmt.Sprintf(" --user %q", opts.user)
+	}
 	if log.DebugEnabled() {
 		command += " --debug"
 	}
