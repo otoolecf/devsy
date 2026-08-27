@@ -1,15 +1,87 @@
 package devcontainer
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	pkgconfig "github.com/devsy-org/devsy/pkg/config"
 	"github.com/devsy-org/devsy/pkg/devcontainer/config"
+	"github.com/devsy-org/devsy/pkg/driver"
 	"github.com/devsy-org/devsy/pkg/types"
 )
 
 const mountTypeVolume = "volume"
+
+type recordingRunOptionsDriver struct {
+	mockDriver
+	runOptions *driver.RunOptions
+}
+
+func (d *recordingRunOptionsDriver) RunDevContainer(
+	_ context.Context,
+	_ string,
+	options *driver.RunOptions,
+) error {
+	d.runOptions = options
+	return nil
+}
+
+func TestRunContainerPreservesPreStartDeliveryOptions(t *testing.T) {
+	drv := &recordingRunOptionsDriver{}
+	r := newTestRunner(drv)
+	mergedConfig := &config.MergedDevContainerConfig{}
+	mergedConfig.ContainerEnv = map[string]string{}
+	substitutionContext := &config.SubstitutionContext{}
+	buildInfo := &config.BuildInfo{
+		ImageName:     "example.test/devcontainer:latest",
+		ImageMetadata: &config.ImageMetadataConfig{},
+	}
+
+	deliveryOptions, err := r.buildRunOptions(
+		mergedConfig,
+		substitutionContext,
+		buildInfo,
+	)
+	if err != nil {
+		t.Fatalf("build delivery run options: %v", err)
+	}
+	deliveryOptions.Mounts = append(deliveryOptions.Mounts, &config.Mount{
+		Type:   mountTypeVolume,
+		Source: "devsy-agent-test-workspace",
+		Target: "/opt/devsy",
+	})
+	deliveryOptions.Env[pkgconfig.EnvAgentPath] = "/opt/devsy/devsy"
+
+	err = r.runContainer(context.Background(), &resolveParams{
+		parsedConfig:        &config.SubstitutedConfig{Config: &config.DevContainerConfig{}},
+		substitutionContext: substitutionContext,
+	}, mergedConfig, deliveryOptions)
+	if err != nil {
+		t.Fatalf("run container: %v", err)
+	}
+	if drv.runOptions == nil {
+		t.Fatal("driver did not receive run options")
+	}
+	if got := drv.runOptions.Env[pkgconfig.EnvAgentPath]; got != "/opt/devsy/devsy" {
+		t.Errorf("%s = %q, want /opt/devsy/devsy", pkgconfig.EnvAgentPath, got)
+	}
+	if !hasMount(drv.runOptions.Mounts, mountTypeVolume, "/opt/devsy") {
+		t.Errorf(
+			"final mounts = %#v; want pre-start delivery volume mounted at /opt/devsy",
+			drv.runOptions.Mounts,
+		)
+	}
+}
+
+func hasMount(mounts []*config.Mount, mountType, target string) bool {
+	for _, mount := range mounts {
+		if mount != nil && mount.Type == mountType && mount.Target == target {
+			return true
+		}
+	}
+	return false
+}
 
 func TestWorkspaceMountDestination(t *testing.T) { //nolint:funlen // table-driven test
 	tests := []struct {
