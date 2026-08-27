@@ -47,9 +47,9 @@ func NewContainerRuntimeForClient(
 	if err != nil {
 		return nil, fmt.Errorf("load provider config for runtime selection: %w", err)
 	}
-	if providerConfig.IsMachineProvider() {
-		remoteClient, ok := workspaceClient.(client.WorkspaceClient)
-		if !ok {
+	remoteClient, supportsRemote := workspaceClient.(client.WorkspaceClient)
+	if providerConfig.IsMachineProvider() || (supportsRemote && !remoteClient.AgentLocal()) {
+		if !supportsRemote {
 			return nil, fmt.Errorf("machine provider workspace does not support remote execution")
 		}
 		return NewRemoteRuntime(devsyConfig, remoteClient), nil
