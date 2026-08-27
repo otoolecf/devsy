@@ -5,10 +5,15 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 
+	"github.com/devsy-org/devsy/pkg/client/clientimplementation"
 	"github.com/devsy-org/devsy/pkg/config"
 	devcconfig "github.com/devsy-org/devsy/pkg/devcontainer/config"
+	"github.com/devsy-org/devsy/pkg/provider"
+	devssh "github.com/devsy-org/devsy/pkg/ssh"
+	"github.com/stretchr/testify/require"
 )
 
 func TestExpandWithOptions(t *testing.T) {
@@ -36,6 +41,127 @@ func TestExpandWithOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDockerRuntimeUsesProviderEnvironment(t *testing.T) {
+	t.Setenv(config.EnvHome, t.TempDir())
+	config.ResetPathManager()
+	t.Cleanup(config.ResetPathManager)
+	providerConfig := &provider.ProviderConfig{
+		Name:   "remote-docker",
+		Source: provider.ProviderSource{File: "/tmp/provider.yaml"},
+		Exec: provider.ProviderCommands{
+			Command: []string{"${COMMAND}"},
+		},
+		Agent: provider.ProviderAgentConfig{Docker: provider.ProviderDockerDriverConfig{
+			Env: map[string]string{
+				"DOCKER_HOST": "${REMOTE_DOCKER_HOST}",
+				"TLS_VERIFY":  "1",
+			},
+		}},
+	}
+	require.NoError(t, provider.SaveProviderConfig(config.DefaultContext, providerConfig))
+	loaded, err := provider.LoadProviderConfig(config.DefaultContext, "remote-docker")
+	require.NoError(t, err)
+	require.Equal(t, providerConfig.Agent.Docker.Env, loaded.Agent.Docker.Env)
+	workspace := &provider.Workspace{
+		Context: config.DefaultContext,
+		Provider: provider.WorkspaceProviderConfig{
+			Name: "remote-docker",
+			Options: map[string]config.OptionValue{
+				"REMOTE_DOCKER_HOST": {Value: "ssh://ubuntu@example.test"},
+			},
+		},
+	}
+
+	runtime := NewDockerRuntime(workspace, "")
+	require.Equal(t, []string{
+		"DOCKER_HOST=ssh://ubuntu@example.test",
+		"TLS_VERIFY=1",
+	}, runtime.Environment())
+}
+
+func TestRemoteRuntimeExecPreservesBoundaryOptions(t *testing.T) {
+	var gotUser, gotCommand string
+	var gotStdin io.Reader
+	runtime := &RemoteRuntime{
+		run: func(
+			_ context.Context,
+			user, command string,
+			stdin io.Reader,
+			stdout, _ io.Writer,
+		) error {
+			gotUser, gotCommand, gotStdin = user, command, stdin
+			_, _ = io.WriteString(stdout, "remote-output")
+			return nil
+		},
+	}
+	stdin := strings.NewReader("remote-input")
+	var stdout bytes.Buffer
+	exitCode, err := runtime.Exec(t.Context(), ExecRequest{
+		Target:  ContainerTarget{User: "vscode"},
+		Workdir: "/workspaces/a path",
+		Env:     map[string]string{"TOKEN": "value with spaces"},
+		Argv:    []string{"printf", "%s", "hello world"},
+		Stdin:   stdin,
+		Stdout:  &stdout,
+	})
+	require.NoError(t, err)
+	require.Zero(t, exitCode)
+	require.Equal(t, "vscode", gotUser)
+	require.Same(t, stdin, gotStdin)
+	require.Equal(t, "remote-output", stdout.String())
+	require.Equal(
+		t,
+		"cd '/workspaces/a path' && exec env 'TOKEN=value with spaces' printf %s 'hello world'",
+		gotCommand,
+	)
+}
+
+func TestMachineProviderSelectsRemoteRuntime(t *testing.T) {
+	t.Setenv(config.EnvHome, t.TempDir())
+	config.ResetPathManager()
+	t.Cleanup(config.ResetPathManager)
+	providerConfig := &provider.ProviderConfig{
+		Name:   "machine-provider",
+		Source: provider.ProviderSource{File: "/tmp/provider.yaml"},
+		Exec: provider.ProviderCommands{
+			Command: []string{"${COMMAND}"},
+			Create:  []string{"create-machine"},
+			Delete:  []string{"delete-machine"},
+		},
+	}
+	require.NoError(t, provider.SaveProviderConfig(config.DefaultContext, providerConfig))
+	workspaceConfig := &provider.Workspace{
+		ID:      "remote-workspace",
+		Context: config.DefaultContext,
+		Provider: provider.WorkspaceProviderConfig{
+			Name: "machine-provider",
+		},
+		Machine: provider.WorkspaceMachineConfig{ID: "machine-1"},
+	}
+	machineConfig := &provider.Machine{ID: "machine-1", Context: config.DefaultContext}
+	workspaceClient, err := clientimplementation.NewWorkspaceClient(
+		&config.Config{}, providerConfig, workspaceConfig, machineConfig,
+	)
+	require.NoError(t, err)
+
+	runtime, err := NewContainerRuntimeForClient(&config.Config{}, workspaceClient, "")
+	require.NoError(t, err)
+	require.IsType(t, &RemoteRuntime{}, runtime)
+}
+
+func TestRemoteRuntimeExecReturnsRemoteExitCode(t *testing.T) {
+	runtime := &RemoteRuntime{
+		run: func(
+			context.Context, string, string, io.Reader, io.Writer, io.Writer,
+		) error {
+			return &devssh.ExitError{ExitCode: 23}
+		},
+	}
+	exitCode, err := runtime.Exec(t.Context(), ExecRequest{Argv: []string{"false"}})
+	require.NoError(t, err)
+	require.Equal(t, 23, exitCode)
 }
 
 func TestExecOneShotOptions_ResolveTimeout_Clamp(t *testing.T) {

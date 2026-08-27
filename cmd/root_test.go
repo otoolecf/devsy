@@ -21,6 +21,11 @@ func TestExitCodeForError_GenericFailure(t *testing.T) {
 	assert.Equal(t, exitcode.Failure, exitCodeForError(fmt.Errorf("boom"), true))
 }
 
+func TestExitCodeForError_ContainerExecPassthrough(t *testing.T) {
+	err := fmt.Errorf("remote command: %w", &workspace.ExecExitError{Code: 23})
+	assert.Equal(t, 23, exitCodeForError(err, false))
+}
+
 func TestTopLevelCommand(t *testing.T) {
 	rootCmd, _ := BuildRoot()
 

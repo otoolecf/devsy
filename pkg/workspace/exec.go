@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"sort"
 	"strings"
 	"time"
 
@@ -231,9 +232,17 @@ type ExecRequest struct {
 	Workdir string
 	Env     map[string]string
 	Argv    []string
+	Stdin   io.Reader
 	Stdout  io.Writer
 	Stderr  io.Writer
+	TTY     bool
 }
+
+// ExecExitError preserves a container process's exit status through the CLI.
+type ExecExitError struct{ Code int }
+
+func (e *ExecExitError) Error() string { return fmt.Sprintf("exit status %d", e.Code) }
+func (e *ExecExitError) ExitCode() int { return e.Code }
 
 // ContainerTarget identifies a container and the user to exec as.
 type ContainerTarget struct {
@@ -253,8 +262,32 @@ func NewDockerRuntime(workspace *provider2.Workspace, override string) *DockerRu
 	return &DockerRuntime{
 		helper: &docker.DockerHelper{
 			DockerCommand: ResolveDockerCommand(workspace, override),
+			Environment:   resolveDockerEnv(workspace),
 		},
 	}
+}
+
+// resolveDockerEnv keeps exec operations on the same Docker endpoint used by up.
+func resolveDockerEnv(workspace *provider2.Workspace) []string {
+	if workspace == nil || workspace.Context == "" {
+		return nil
+	}
+	providerConfig, err := provider2.LoadProviderConfig(workspace.Context, workspace.Provider.Name)
+	if err != nil {
+		return nil
+	}
+	keys := make([]string, 0, len(providerConfig.Agent.Docker.Env))
+	for key := range providerConfig.Agent.Docker.Env {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	env := make([]string, 0, len(keys))
+	for _, key := range keys {
+		env = append(env, key+"="+expandWithOptions(
+			providerConfig.Agent.Docker.Env[key], workspace.Provider.Options,
+		))
+	}
+	return env
 }
 
 func (r *DockerRuntime) DockerCommand() string { return r.helper.DockerCommand }
@@ -325,7 +358,33 @@ type containerRunFunc func(
 // execWithRunner builds the exec argument list and runs it via run, translating
 // a non-zero process exit into a returned exit code rather than an error.
 func execWithRunner(ctx context.Context, req ExecRequest, run containerRunFunc) (int, error) {
+	execArgs := buildExecArgs(req)
+
+	stdout := req.Stdout
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	stderr := req.Stderr
+	if stderr == nil {
+		stderr = io.Discard
+	}
+
+	err := run(ctx, execArgs, req.Stdin, stdout, stderr)
+	if err == nil {
+		return 0, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode(), nil
+	}
+	return -1, fmt.Errorf("exec in container %s: %w", req.Target.ContainerID, err)
+}
+
+func buildExecArgs(req ExecRequest) []string {
 	execArgs := []string{"exec", "-i"}
+	if req.TTY {
+		execArgs = append(execArgs, "-t")
+	}
 	for k, v := range req.Env {
 		execArgs = append(execArgs, "-e", k+"="+v)
 	}
@@ -337,25 +396,7 @@ func execWithRunner(ctx context.Context, req ExecRequest, run containerRunFunc) 
 	}
 	execArgs = append(execArgs, req.Target.ContainerID)
 	execArgs = append(execArgs, req.Argv...)
-
-	stdout := req.Stdout
-	if stdout == nil {
-		stdout = io.Discard
-	}
-	stderr := req.Stderr
-	if stderr == nil {
-		stderr = io.Discard
-	}
-
-	err := run(ctx, execArgs, nil, stdout, stderr)
-	if err == nil {
-		return 0, nil
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode(), nil
-	}
-	return -1, fmt.Errorf("exec in container %s: %w", req.Target.ContainerID, err)
+	return execArgs
 }
 
 // probeEnvWithRunner reads the container environment via a shell, tolerating
@@ -541,7 +582,7 @@ func resolveExecTarget(ctx context.Context, opts ExecOneShotOptions) (resolvedEx
 	unlock := client.Unlock
 
 	workspaceConfig := client.WorkspaceConfig()
-	runtime, err := NewContainerRuntime(workspaceConfig, "")
+	runtime, err := NewContainerRuntimeForClient(devsyConfig, client, "")
 	if err != nil {
 		unlock()
 		return resolvedExecTarget{}, err
